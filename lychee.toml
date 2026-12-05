@@ -1,0 +1,13 @@
+no_progress = true
+verbose = "error"
+accept = ["200", "302", "403", "429", "503"]
+
+max_retries = 3
+retry_wait_time = 2
+
+exclude_path = [
+    "CHANGELOG\\.md$",
+]
+
+host_concurrency = 2
+host_request_interval = "500ms"
