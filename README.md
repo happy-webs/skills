@@ -33,16 +33,20 @@ npx skills update
 <!-- BEGIN SKILLS -->
 - **Application development**
   - [**Migrate Legacy Codebases to Idiomatic Go**](./skills/developers/migrate-to-go)
+- **Design systems**
+  - [**GOV.UK Design System**](./skills/design/govuk-design-system)
 <!-- END SKILLS -->
-
-## Additional Skills
-
-- [**GOV.UK Design System Skill**](https://github.com/chrisjohnleah/govuk-design-system-skill) — Agent skill for `govuk-frontend` (including using it without GOV.UK branding).
 
 ## Repository Layout
 
 ```text
 skills/
+  design/
+    govuk-design-system/
+      SKILL.md
+      assets/
+      references/
+      scripts/
   developers/
     migrate-to-go/
       SKILL.md
