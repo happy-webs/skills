@@ -1,7 +1,7 @@
 ---
 name: migrate-to-go
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
   publisher: happy-webs
   category: ApplicationDevelopment
 description: >-
@@ -53,15 +53,21 @@ When migrating a repository or local directory (`{github_url}` or
 4.  **Verification Targets & Definition of Done**:
     -   Pure Go module (`0` `import "unsafe"` usages, `0` `import "C"` cgo
         dependencies unless explicitly justified and documented) compiles
-        cleanly with `0` `go vet` / linter warnings and `gofmt`-clean formatting.
+        cleanly with `0` `go vet` / `golangci-lint` (v2) warnings, `gofmt` /
+        `goimports`-clean formatting, clean `go mod tidy -diff`, and
+        `govulncheck ./...` (when installed).
+    -   **Honest Verification**: Never report a gate as passed if a tool was
+        missing or skipped (e.g., `golangci-lint`, `govulncheck`, or `-race`
+        with `CGO_ENABLED=0`); explicitly report missing checks as `degraded`.
     -   Table-driven unit/integration tests, runnable `Example*` doc-tests, and
         native Go fuzz tests (`func Fuzz*(f *testing.F)`) pass under
-        `go test -race ./...` with `0` data races and a target of `>= 90%`
-        statement coverage (any unavoidable exception must be documented), with
-        every run logged in `migration_telemetry.json`.
-    -   A/B differential output parity is verified across `N` deterministic
-        seeds within a documented numerical epsilon (`--max-abs-error`), with
-        any floating-point/FMA/PRNG/ordering divergence root-caused and logged.
+        `go test -race -shuffle=on -count=1 ./...` with `0` data races and a
+        target of `>= 90%` statement coverage (any unavoidable exception must
+        be documented), with every run logged in `migration_telemetry.json`.
+    -   A/B differential output parity (and/or golden files under `testdata/`)
+        is verified across `N` deterministic seeds within a documented
+        numerical epsilon (`--max-abs-error`), with any floating-point/FMA/PRNG/
+        ordering divergence root-caused and logged.
     -   All 4 benchmark stages (`legacy_baseline`, `idiomatic_go`,
         `zero_alloc_tuned`, `pgo_optimized`) are measured and logged, including
         `go build -pgo=auto` (or `-pgo=default.pgo`) verified via
@@ -121,16 +127,27 @@ Parameter                         | Placeholder                                |
 
 --------------------------------------------------------------------------------
 
-## Stage 1: Deep Audit, Opportunity Discovery & Architectural Blueprint
+## Stage 1: Deep Audit, Strategy Check & Architectural Blueprint
 
 Start the `blueprint` timer bucket (`scripts/telemetry.py start-bucket --bucket
-blueprint`), inspect the repository, log every discovered opportunity and
-**latent legacy bug** (`scripts/telemetry.py log-opportunity`), and generate the
-6-section Markdown blueprint defined in Section 2 of
-[references/pgo_and_telemetry_guide.md](references/pgo_and_telemetry_guide.md).
+blueprint`), inspect the repository, and verify the porting strategy before
+writing Go:
+
+1.  **Profile-First & "When NOT to Rewrite" Check**: Confirm the bottleneck is
+    CPU/business logic/memory rather than I/O, DB, or network waits, and choose
+    the right scope (**hot-path seam**, **strangler fig**, or **end-to-end
+    CLI/batch port**). Flag red flags from Section 1 of
+    [references/go_pitfalls_and_gates.md](references/go_pitfalls_and_gates.md)
+    (e.g., no parity oracle, I/O-bound workload, existing Go library solves it).
+2.  **Log Opportunities & Latent Bugs**: Record every discovered opportunity
+    and **latent legacy bug** (`scripts/telemetry.py log-opportunity`).
+3.  **Generate Blueprint**: Write the 6-section Markdown blueprint defined in
+    Section 2 of
+    [references/pgo_and_telemetry_guide.md](references/pgo_and_telemetry_guide.md).
 
 **Stage 1 -> Stage 2 Transition**: Save the blueprint and proceed directly to
-Stage 2 (unless the user explicitly requested a blueprint-only plan).
+Stage 2 (unless the user explicitly requested a blueprint-only plan or a "When
+NOT to Rewrite" red flag requires user confirmation).
 
 --------------------------------------------------------------------------------
 
@@ -146,12 +163,22 @@ for each step:
     --bucket rewrite`).
 2.  Initialize the Go module (`go mod init <module-path>`) with a clean package
     layout (`cmd/<app>/main.go`, `internal/<domain>/...`, and public packages
-    only where an external library API is intended). Keep zero `unsafe` and
-    zero `cgo` imports.
+    only where an external library API is intended), plus a strict v2
+    `.golangci.yml` from
+    [references/go_pitfalls_and_gates.md](references/go_pitfalls_and_gates.md).
+    Keep zero `unsafe` and zero `cgo` imports, and keep compiled binaries in a
+    gitignored `bin/` directory.
 3.  Implement the deterministic PRNG wrapper (when legacy code relies on seeded
     randomness), domain types with explicit error returns (`%w` wrapping), and
     packages in dependency order (`<= 400` LOC per non-test `.go` file target,
     complete GoDoc package/symbol comments, and runnable `Example*` functions).
+    Enforce the hard Go agent invariants in
+    [references/go_pitfalls_and_gates.md](references/go_pitfalls_and_gates.md):
+    no ignored errors, no `panic` in libraries, `ctx` first and propagated
+    (never `context.Background()` in request paths), every goroutine has a stop
+    path and bounded concurrency (`errgroup.SetLimit`), no `defer` or
+    `time.After` in loops, no copied `sync` values, no side effects in
+    `init()`, and no bare `//nolint`.
 4.  Benchmark and log Stage 2 (`idiomatic_go`) via `scripts/telemetry.py
     log-benchmark`.
 5.  Run Go escape analysis (`go build -gcflags='-m' ./...`) and `testing.B`
@@ -166,10 +193,15 @@ for each step:
     --bucket test_heal`).
 2.  Write table-driven unit and integration tests, runnable `Example*`
     doc-tests, and native Go fuzz tests (`func Fuzz*(f *testing.F)`).
-3.  Run `gofmt -l .`, `go vet ./...`, `go test -race -coverprofile=coverage.out
-    ./...`, `go tool cover -func=coverage.out`, and a bounded fuzzing pass
-    (`go test -fuzz=Fuzz -fuzztime=15s ./...`), plus `staticcheck ./...` or
-    `golangci-lint run` if installed.
+3.  Run the full verification gate: `gofmt -l .` (and `goimports -l .` if
+    installed), `go vet ./...`, `go test -race -shuffle=on -count=1
+    -coverprofile=coverage.out ./...`, `go tool cover -func=coverage.out`, a
+    bounded fuzzing pass (`go test -fuzz=Fuzz -fuzztime=15s ./...`),
+    `go mod tidy -diff`, `go mod verify`, plus `golangci-lint run` (using the
+    v2 `.golangci.yml`) and `govulncheck ./...` if installed. If `ohmygo` is
+    installed on the host, you may also run `ohmygo audit --json` /
+    `ohmygo gate --json`. Report any unavailable tool honestly as `degraded`,
+    never `pass`.
 4.  **Log Every Iteration (Up to 5 Iterations)**: After Run 1 and each
     subsequent run, invoke `scripts/telemetry.py log-test-run` with total tests,
     passed, failed, statement coverage %, vet/lint warnings, race failures,
@@ -184,7 +216,11 @@ for each step:
 2.  Run the automated A/B differential harness across `N` deterministic seeds
     comparing `{baseline_run_command}` and the compiled Go binary within the
     documented epsilon tolerance (paying attention to map iteration order,
-    floating-point rounding, and deterministic goroutine fan-in ordering).
+    floating-point rounding, and deterministic goroutine fan-in ordering). For
+    parsers, renderers, or CLI tools, pair this with golden file tests
+    (`testdata/*.golden` + `-update` flag) and side-by-side differential
+    fuzzing (`Fuzz*`) as shown in
+    [references/go_pitfalls_and_gates.md](references/go_pitfalls_and_gates.md).
 3.  Log each parity iteration via `scripts/telemetry.py log-parity-run`. If any
     seed diverges beyond epsilon, bisect the first diverging step, repair the
     discrepancy, and re-run (up to 5 iterations).
@@ -234,5 +270,7 @@ for each step:
     [`scripts/telemetry.py`](scripts/telemetry.py)
 -   **Go Engineering Standards, Blueprint Spec, PGO & Telemetry Recipes**:
     [references/pgo_and_telemetry_guide.md](references/pgo_and_telemetry_guide.md)
+-   **Go Agent Pitfalls, Strict `golangci-lint` v2 Gates & Porting Discipline**:
+    [references/go_pitfalls_and_gates.md](references/go_pitfalls_and_gates.md)
 -   **Interactive HTML Infographic Template**:
     [references/infographic_template.html](references/infographic_template.html)

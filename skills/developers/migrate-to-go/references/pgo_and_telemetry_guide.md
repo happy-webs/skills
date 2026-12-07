@@ -33,13 +33,22 @@ should follow these seven Go-native engineering objectives:
     injected dependencies. Any unavoidable `unsafe` or `cgo` boundary must be
     isolated in a single file and explicitly documented.
 -   **Race-free concurrency**: Every concurrent path must pass
-    `go test -race ./...` with `0` data races. Protect shared state via
-    ownership/channels or explicit `sync.Mutex`/`sync/atomic`, propagate
-    `context.Context` as the first parameter for cancellable work, and ensure
-    every spawned goroutine has a clear shutdown path (no goroutine leaks).
--   **Explicit error handling**: Never silently discard errors (`_ = f()`). Wrap
-    contextual errors with `fmt.Errorf("context: %w", err)` so callers can match
-    with `errors.Is` and `errors.As`. Avoid `panic` in library packages.
+    `go test -race -shuffle=on -count=1 ./...` with `0` data races (note
+    `-race` requires `CGO_ENABLED=1`, while static release builds use
+    `CGO_ENABLED=0`). Protect shared state via ownership/channels or explicit
+    `sync.Mutex`/`sync/atomic` (always pointer receivers — never copy `sync`
+    values), propagate `context.Context` as the first parameter (never
+    `context.Background()` in request paths), bound goroutines with
+    `errgroup.SetLimit`, and ensure every spawned goroutine selects on
+    `ctx.Done()` or a closed channel.
+-   **Explicit error handling & resource hygiene**: Never silently discard
+    errors (`_ = f()`). Wrap contextual errors with
+    `fmt.Errorf("context: %w", err)` so callers can match with `errors.Is` and
+    `errors.As`. Avoid `panic` and `fmt.Print*` in library packages, avoid
+    `defer` and `time.After` inside loops, keep side effects out of `init()`,
+    and require a reason on every suppression (`//nolint:<linter> // <reason>`).
+    See [go_pitfalls_and_gates.md](go_pitfalls_and_gates.md) for the full
+    pitfall catalogue.
 
 ### 1.2 4-Stage Go Performance Staircase & Native PGO
 
@@ -93,12 +102,16 @@ contribution of each optimization technique is isolated and quantified:
 ### 1.6 Bounded Verification Crucible & Self-Healing Telemetry
 
 -   Target **>= 90% statement coverage** measured via
-    `go test -race -coverprofile=coverage.out ./...` and
+    `go test -race -shuffle=on -count=1 -coverprofile=coverage.out ./...` and
     `go tool cover -func=coverage.out`.
 -   Combine table-driven unit/integration tests, runnable `Example*` doc-tests,
-    and native Go fuzz tests (`func Fuzz*(f *testing.F)`).
--   Run `gofmt -l .`, `go vet ./...`, and `staticcheck ./...` /
-    `golangci-lint run` (if installed), targeting `0` warnings.
+    golden file fixtures (`testdata/*.golden`), and native Go fuzz tests
+    (`func Fuzz*(f *testing.F)`).
+-   Run `gofmt -l .`, `go vet ./...`, `go mod tidy -diff`, `go mod verify`,
+    plus `golangci-lint run` (using the v2 `.golangci.yml` in
+    [go_pitfalls_and_gates.md](go_pitfalls_and_gates.md)) and
+    `govulncheck ./...` if installed, targeting `0` warnings. Report any
+    missing/skipped tool honestly as `degraded`, never `pass`.
 -   **Log every test run transparently (up to 5 self-healing iterations)**: when
     initial test runs fail (`X%` failed), record the failure count, race count,
     root cause, and self-healing fix via `scripts/telemetry.py log-test-run`
